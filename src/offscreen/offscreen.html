@@ -2,12 +2,13 @@
 <html>
 
 <head>
+    <meta charset="UTF-8">
     <title>Stockfish Offscreen Worker</title>
 </head>
 
 <body>
-    <!-- Stockfish runs here appropriately -->
-    <script src="offscreen.js"></script>
+    <!-- Stockfish WASM Web Worker runs inside this offscreen document -->
+    <script type="module" src="offscreen.js"></script>
 </body>
 
 </html>

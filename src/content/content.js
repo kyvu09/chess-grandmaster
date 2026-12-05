@@ -27,6 +27,9 @@ let greenDotOpacity = 0.4;
 let yellowDotOpacity = 0.35;
 let lastRenderedMove = null;
 let lastRenderedAltMoves = [];
+let analysisRequestSeq = 0;
+let activeAnalysisRequestId = null;
+let lastSyncedSnapshotKey = "";
 
 // --- Initialization ---
 
@@ -101,6 +104,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         minDelay = request.minDelay || 800;
         maxDelay = request.maxDelay || 2000;
         if (request.speedMode) speedMode = request.speedMode;
+    }
+    if (request.type === "UPDATE_SELECTION_MODE") {
+        if (isEnabled) {
+            lastFen = "";
+            analyzeBoard();
+        }
+    }
+    if (request.type === "REQUEST_BOARD_SNAPSHOT") {
+        ensurePassiveSyncObserver();
+        const snapshot = captureBoardSnapshot();
+        if (!snapshot) {
+            sendResponse({ ok: false, error: "Không tìm thấy bàn cờ hợp lệ trên trang này." });
+        } else {
+            sendResponse({ ok: true, boardSnapshot: snapshot });
+        }
+        return false;
     }
 });
 
@@ -437,10 +456,12 @@ function analyzeBoard() {
     // DEBUG: Log turn detection status
 
 
-    // 3. Early Exit
+    // 3. Early Exit (still sync board snapshot to Side Panel if board changed)
     if (currentTurn !== playerColor) {
-
         removeHighlights();
+        if (!isGameOver()) {
+            notifySidePanelSnapshotIfChanged();
+        }
         return;
     }
 
@@ -448,35 +469,39 @@ function analyzeBoard() {
     if (isGameOver()) return;
 
     try {
-        // 4. Parse FEN (Only if it IS our turn)
-        const { fen, grid } = parseBoardToFEN(boardElement);
-        if (!fen) return; // Exit if FEN invalid or Game Over
+        // 4. Capture full board snapshot (grid + move list SAN tokens + turn + orientation)
+        const snapshot = captureBoardSnapshot(boardElement);
+        if (!snapshot) return;
+
+        const { grid, fallbackFen } = snapshot;
 
         // CRITICAL: Validate piece count (prevent garbage FEN)
         let pieceCount = 0;
         grid.forEach(row => row.forEach(p => { if (p) pieceCount++; }));
-        if (pieceCount < 4) {
+        if (pieceCount < 2) {
             console.warn(`Solver: Invalid board state - only ${pieceCount} pieces detected. Skipping.`);
             return;
         }
 
         lastGrid = grid;
 
-        if (fen === lastFen) return; // No change
-        lastFen = fen;
+        const snapshotKey = `${fallbackFen}|${snapshot.moveTokens.length}|${snapshot.selectedPlyIndex ?? ''}`;
+        if (snapshotKey === lastFen) return; // No change
+        lastFen = snapshotKey;
+        lastSyncedSnapshotKey = snapshotKey;
 
-        // Update FEN with correct turn
-        const fenParts = fen.split(' ');
-        fenParts[1] = currentTurn;
-        const correctFen = fenParts.join(' ');
+        analysisRequestSeq++;
+        const requestId = `cs-${Date.now()}-${analysisRequestSeq}`;
+        activeAnalysisRequestId = requestId;
 
-
-
-        // Send to background
+        // Send to background with requestId and full snapshot for 6-field FEN reconstruction
         try {
             chrome.runtime.sendMessage({
                 type: "ANALYZE_BOARD",
-                fen: correctFen
+                requestId,
+                fen: fallbackFen,
+                boardSnapshot: snapshot,
+                purpose: "extension-analysis"
             }, (response) => {
                 if (chrome.runtime.lastError) {
                     const errMsg = chrome.runtime.lastError.message || '';
@@ -486,26 +511,32 @@ function analyzeBoard() {
                     }
                     return;
                 }
-                if (response && response.bestMove) {
-                    if (response.bestMove === '(none)') {
+                // Ignore stale or cancelled responses from older requests
+                if (!response || response.cancelled) return;
+                if (response.requestId && response.requestId !== activeAnalysisRequestId) return;
+
+                const chosenMove = response.selectedMove || response.bestMove;
+                if (chosenMove) {
+                    if (chosenMove === '(none)') {
                         console.log("Solver: Engine detected Game Over (none)");
                         return;
                     }
 
                     // VALIDATE MOVE: Check source square has a piece
-                    const from = response.bestMove.substring(0, 2);
+                    const from = chosenMove.substring(0, 2);
                     const fromFile = from.charCodeAt(0) - 97; // a=0, h=7
                     const fromRank = parseInt(from[1]) - 1;   // 1=0, 8=7
                     const gridPiece = grid[7 - fromRank]?.[fromFile];
 
                     if (!gridPiece) {
-                        console.warn(`Solver: Engine suggested ${response.bestMove} but source square is EMPTY! Grid may be stale.`);
+                        console.warn(`Solver: Engine suggested ${chosenMove} but source square is EMPTY! Grid may be stale.`);
                         // Force re-analyze instead of showing garbage
                         lastFen = "";
                         return;
                     }
 
-                    highlightMove(response.bestMove, response.topMoves);
+                    const altMoves = (response.topMoves || []).filter(m => m && m !== chosenMove);
+                    highlightMove(chosenMove, altMoves);
                 }
             });
         } catch (err) {
@@ -766,6 +797,198 @@ function parseBoardToFEN(board) {
         fen: `${fenRows.join('/')} w - - 0 1`,
         grid: grid
     };
+}
+
+function findActiveBoardElement() {
+    if (boardElement && boardElement.isConnected) return boardElement;
+    const possibleBoards = [
+        document.querySelector('chess-board'),
+        document.querySelector('wc-chess-board'),
+        document.querySelector('#board-layout-chessboard'),
+        document.querySelector('.board'),
+        document.querySelector('[class*="board-layout"]')
+    ];
+    return possibleBoards.find(b => b !== null) || null;
+}
+
+function extractFigurineLetter(node) {
+    const figEl = node.querySelector('[data-figurine], .icon-font-chess, [class*="figurine"]');
+    if (!figEl) return '';
+
+    const dataFig = figEl.getAttribute('data-figurine');
+    if (dataFig && /^[KQRBN]$/i.test(dataFig.trim())) {
+        return dataFig.trim().toUpperCase();
+    }
+
+    const cls = String(figEl.className || '').toLowerCase();
+    if (cls.includes('knight')) return 'N';
+    if (cls.includes('bishop')) return 'B';
+    if (cls.includes('rook')) return 'R';
+    if (cls.includes('queen')) return 'Q';
+    if (cls.includes('king')) return 'K';
+    return '';
+}
+
+function extractMoveTextFromNode(node) {
+    const figurine = extractFigurineLetter(node);
+    // Prefer dedicated move text span when present (excludes move timestamps/annotations)
+    const textEl = node.querySelector('.node-highlight-content, .move-text-component, [class*="move-text"]') || node;
+    const raw = (textEl.textContent || '').replace(/\s+/g, '').trim();
+    if (!raw) return '';
+
+    // Filter out move numbers ("1.", "12...") and game result tokens ("1-0", "0-1", "1/2-1/2")
+    if (/^\d+\.+$/.test(raw) || /^(1-0|0-1|1\/2-1\/2|\*)$/.test(raw)) {
+        return '';
+    }
+
+    // Strip leading move number if concatenated (e.g., "1.e4" or "1...e5")
+    const cleaned = raw.replace(/^\d+\.+/, '');
+    if (!cleaned) return '';
+
+    // Prepend figurine letter only if the text doesn't already start with a piece letter or castling
+    if (figurine && !/^[KQRBNO0]/.test(cleaned)) {
+        return figurine + cleaned;
+    }
+    return cleaned;
+}
+
+function extractMoveTokensFromDOM() {
+    const moveList = document.querySelector('vertical-move-list') ||
+        document.querySelector('wc-simple-move-list') ||
+        document.querySelector('.move-list') ||
+        document.querySelector('div[class*="move-list"]');
+
+    if (!moveList) {
+        return { moveTokens: [], selectedPlyIndex: null };
+    }
+
+    // Select ply nodes in document order without double-counting nested nodes
+    let rawNodes = Array.from(moveList.querySelectorAll('.main-line-ply, [data-ply]'));
+    if (rawNodes.length === 0) {
+        rawNodes = Array.from(moveList.querySelectorAll('.white.node, .black.node, .node'));
+    }
+
+    // Exclude side-variations/comments and deduplicate nested matches
+    const plyNodes = rawNodes.filter((el) => {
+        if (el.closest('.variation, .comment, [class*="variation"]')) return false;
+        if (el.classList.contains('empty')) return false;
+        // Skip wrapper nodes that contain a more specific matching ply child
+        return !rawNodes.some((other) => other !== el && el.contains(other));
+    });
+
+    const moveTokens = [];
+    let selectedPlyIndex = null;
+
+    for (let i = 0; i < plyNodes.length; i++) {
+        const el = plyNodes[i];
+        const token = extractMoveTextFromNode(el);
+        if (!token) continue;
+
+        const idx = moveTokens.length;
+        moveTokens.push(token);
+
+        const isSelected =
+            el.classList.contains('selected') ||
+            el.classList.contains('highlight') ||
+            el.getAttribute('aria-current') === 'true' ||
+            Boolean(el.querySelector('.selected, .highlight, .node-highlight-content.selected'));
+
+        if (isSelected) {
+            selectedPlyIndex = idx;
+        }
+    }
+
+    return { moveTokens, selectedPlyIndex };
+}
+
+function captureBoardSnapshot(explicitBoard = null) {
+    const board = explicitBoard || findActiveBoardElement();
+    if (!board) return null;
+
+    // Temporarily ensure boardElement is available for orientation detection
+    const prevBoard = boardElement;
+    if (!boardElement) boardElement = board;
+
+    const parsed = parseBoardToFEN(board);
+    const domTurn = detectTurnFromDOM() || currentTurn || 'w';
+    const playerColor = getPlayerColor();
+
+    if (!prevBoard) boardElement = board;
+
+    if (!parsed || !parsed.fen || !parsed.grid || parsed.grid.length !== 8) {
+        return null;
+    }
+
+    const { moveTokens, selectedPlyIndex } = extractMoveTokensFromDOM();
+    const fenParts = parsed.fen.split(' ');
+    fenParts[1] = domTurn;
+
+    return {
+        grid: parsed.grid,
+        moveTokens,
+        selectedPlyIndex,
+        domTurn,
+        playerColor,
+        fallbackFen: fenParts.join(' ')
+    };
+}
+
+let passiveSyncObserver = null;
+let passiveSyncDebounce = null;
+
+function ensurePassiveSyncObserver() {
+    if (passiveSyncObserver) return;
+    const targetBoard = findActiveBoardElement();
+    if (!targetBoard) return;
+
+    const triggerPassiveSync = () => {
+        if (isEnabled) return; // Main solver observer already handles sync
+        if (passiveSyncDebounce) clearTimeout(passiveSyncDebounce);
+        passiveSyncDebounce = setTimeout(() => {
+            notifySidePanelSnapshotIfChanged();
+        }, 180);
+    };
+
+    passiveSyncObserver = new MutationObserver(triggerPassiveSync);
+    passiveSyncObserver.observe(targetBoard, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class']
+    });
+
+    const moveList = document.querySelector('vertical-move-list') ||
+        document.querySelector('wc-simple-move-list') ||
+        document.querySelector('.move-list');
+    if (moveList) {
+        passiveSyncObserver.observe(moveList, {
+            childList: true,
+            subtree: true,
+            attributes: true
+        });
+    }
+}
+
+function notifySidePanelSnapshotIfChanged() {
+    try {
+        if (!chrome.runtime || !chrome.runtime.id) return;
+        const snapshot = captureBoardSnapshot(boardElement);
+        if (!snapshot) return;
+
+        const key = `${snapshot.fallbackFen}|${snapshot.moveTokens.length}|${snapshot.selectedPlyIndex ?? ''}`;
+        if (key === lastSyncedSnapshotKey) return;
+        lastSyncedSnapshotKey = key;
+
+        chrome.runtime.sendMessage({
+            type: 'BOARD_SNAPSHOT_CHANGED',
+            fen: snapshot.fallbackFen,
+            boardSnapshot: snapshot
+        }, () => {
+            void chrome.runtime.lastError;
+        });
+    } catch {
+        // Ignore if extension context invalidated
+    }
 }
 
 // --- Visuals (Responsive Overlay) ---

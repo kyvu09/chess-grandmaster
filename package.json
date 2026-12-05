@@ -1,0 +1,10 @@
+{
+  "name": "chess-solver-ext",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chrome Extension with Stockfish MultiPV=5 analysis Side Panel",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

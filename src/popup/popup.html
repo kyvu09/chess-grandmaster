@@ -29,6 +29,9 @@
         </div>
 
         <div class="controls">
+            <!-- Open Side Panel (5-PV Analysis) -->
+            <button id="open-sidepanel-btn" class="panel-btn">📊 Mở Bảng Phân Tích 5 Biến Thể</button>
+
             <!-- Main Toggle -->
             <button id="toggle-btn" class="main-btn">Activate Solver</button>
 
@@ -54,13 +57,25 @@
                 </label>
             </div>
             
-            <!-- Speed Mode Selector -->
+            <!-- Speed Mode Selector (3 speed presets) -->
             <div id="speed-mode-control" class="switch-container">
                 <span class="switch-label">Speed Mode</span>
                 <select id="speed-mode-select" class="mode-select">
                     <option value="gm">⚡ GM (Bullet 1min)</option>
                     <option value="master" selected>🎯 Master (Rapid 3-5min)</option>
                     <option value="analysis">🔍 Analysis (Hints Only)</option>
+                </select>
+            </div>
+
+            <!-- 5-Tier Move Rank Selector (maps strictly to Stockfish Top 5 PV) -->
+            <div id="selection-mode-control" class="switch-container">
+                <span class="switch-label">Move Level</span>
+                <select id="selection-mode-select" class="mode-select">
+                    <option value="very_high" selected>👑 Very High (#1)</option>
+                    <option value="high">⭐ High (#2)</option>
+                    <option value="medium">⚖️ Medium (#3)</option>
+                    <option value="low">📉 Low (#4)</option>
+                    <option value="very_low">🐢 Very Low (#5)</option>
                 </select>
             </div>
 
@@ -101,7 +116,7 @@
         </div>
 
         <div class="footer">
-            <div class="badge">Version 1.2 • WASM Powered</div>
+            <div class="badge">Version 2.0 • Stockfish MultiPV 5</div>
         </div>
     </div>
     <script src="popup.js"></script>

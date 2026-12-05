@@ -1,13 +1,14 @@
 {
     "manifest_version": 3,
     "name": "Chess Solver Extension",
-    "version": "1.0",
-    "description": "A smart chess assistant for chess.com using Puter.com AI",
+    "version": "2.0",
+    "description": "Local Stockfish WASM MultiPV=5 chess analysis extension with interactive Side Panel",
     "permissions": [
         "storage",
         "activeTab",
         "scripting",
-        "offscreen"
+        "offscreen",
+        "sidePanel"
     ],
     "host_permissions": [
         "*://*.chess.com/*"
@@ -22,15 +23,19 @@
     },
     "action": {
         "default_popup": "src/popup/popup.html",
-        "default_title": "Chess Solver",
+        "default_title": "Chess Solver — 5-PV Analysis",
         "default_icon": {
             "16": "src/assets/icon-16.png",
             "48": "src/assets/icon-48.png",
             "128": "src/assets/icon-128.png"
         }
     },
+    "side_panel": {
+        "default_path": "src/sidepanel/sidepanel.html"
+    },
     "background": {
-        "service_worker": "src/background/service-worker.js"
+        "service_worker": "src/background/service-worker.js",
+        "type": "module"
     },
     "content_scripts": [
         {

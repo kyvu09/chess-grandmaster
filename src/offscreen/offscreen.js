@@ -1,112 +1,141 @@
-// This script runs in a hidden document, so it has access to full Worker API
-console.log("Offscreen Document Loaded");
+import { EngineController } from '../core/engine-controller.js';
 
-let engineWorker = null;
-let currentSkillLevel = 20; // Default to MAX
-let topMovesCache = {};
+const STOCKFISH_WORKER_PATH = '../lib/stockfish/stockfish.js';
 
-function initEngine() {
-    if (engineWorker) return;
-
-    // Path relative to offscreen.html (in src/offscreen/)
-    // Stockfish is in src/lib/stockfish/
-    // Path: ../lib/stockfish/stockfish.js
-    const scriptPath = '../lib/stockfish/stockfish.js';
-
-    try {
-        engineWorker = new Worker(scriptPath);
-
-        engineWorker.onmessage = (e) => {
-            const msg = e.data;
-            if (typeof msg !== 'string') return;
-
-            // 1. Parse MultiPV info lines
-            // "info depth 10 ... multipv 2 ... pv e2e4"
-            // Example: "info ... multipv 1 ... pv e2e4 e7e5"
-            if (msg.startsWith('info') && msg.includes('multipv') && msg.includes(' pv ')) {
-                const mpvMatch = msg.match(/multipv (\d+)/);
-                // Strict regex for UCI move (e2e4 or a7a8q)
-                const pvMatch = msg.match(/ pv ([a-h][1-8][a-h][1-8][qrbn]?)/);
-                if (mpvMatch && pvMatch) {
-                    const rank = parseInt(mpvMatch[1]);
-                    // Only track reasonable top moves (1-3)
-                    if (rank >= 1 && rank <= 3) {
-                        topMovesCache[rank] = pvMatch[1];
-                    }
+function createBrowserWorkerTransport() {
+    const worker = new Worker(STOCKFISH_WORKER_PATH);
+    return {
+        postMessage(cmd) {
+            worker.postMessage(cmd);
+        },
+        terminate() {
+            worker.terminate();
+        },
+        onMessage(cb) {
+            worker.onmessage = (event) => {
+                if (typeof event.data === 'string') {
+                    cb(event.data);
                 }
-            }
+            };
+        },
+        onError(cb) {
+            worker.onerror = (event) => {
+                const msg = event?.message || 'Stockfish Worker runtime error';
+                cb(new Error(msg));
+            };
+        }
+    };
+}
 
-            // 2. Handle Best Move
-            if (msg.startsWith('bestmove')) {
-                const bestMove = msg.split(' ')[1];
-
-                // Collect top moves values (1, 2, 3)
-                const attempts = [topMovesCache[1], topMovesCache[2], topMovesCache[3]].filter(m => m);
-
-                chrome.runtime.sendMessage({
-                    type: 'ENGINE_RESPONSE',
-                    bestMove: bestMove,
-                    topMoves: attempts
-                });
-            }
-        };
-
-        engineWorker.postMessage('uci');
-        // Config: Start with MAX skill
-        engineWorker.postMessage('setoption name Skill Level value 20');
-
-        // **Feature: MultiPV 3 (Analyze top 3 moves)**
-        engineWorker.postMessage('setoption name MultiPV value 3');
-
-        engineWorker.postMessage('setoption name Threads value 2');
-        engineWorker.postMessage('setoption name Hash value 64');
-        engineWorker.postMessage('setoption name Contempt value 0');
-
-    } catch (e) {
-        console.error("Offscreen Worker Error:", e);
+function sendToBackground(message) {
+    try {
+        chrome.runtime.sendMessage({ target: 'background', ...message }, () => {
+            // Suppress benign "Receiving end does not exist" if SW is waking up
+            void chrome.runtime.lastError;
+        });
+    } catch (err) {
+        console.warn('Offscreen: Failed to send message to background:', err);
     }
 }
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.type === 'INIT_ENGINE') {
-        initEngine();
-    } else if (request.type === 'ANALYZE_OFFSCREEN') {
-        if (!engineWorker) initEngine();
-
-        // Reset cache for new position
-        topMovesCache = {};
-        engineWorker.postMessage('stop');
-
-        // Dynamic settings based on speedMode
-        const mode = request.speedMode || 'master';
-        let moveTime = 1000; // Default 1s
-        let skillLevel = 20; // Default MAX
-
-        if (mode === 'gm') {
-            // GM: Fastest + Smartest
-            moveTime = 500;  // 0.5s think time
-            skillLevel = 20; // MAX skill (3000+ ELO)
-        } else if (mode === 'master') {
-            // Master: Balanced
-            moveTime = 1000; // 1s think time
-            skillLevel = 15; // ~2000 ELO
-        } else if (mode === 'analysis') {
-            // Analysis: Deepest thinking
-            moveTime = 2000; // 2s think time
-            skillLevel = 20; // MAX skill
-        }
-
-        // Only update skill level if changed (avoid spam)
-        if (skillLevel !== currentSkillLevel) {
-            engineWorker.postMessage(`setoption name Skill Level value ${skillLevel}`);
-            currentSkillLevel = skillLevel;
-        }
-
-        // Search
-        engineWorker.postMessage(`position fen ${request.fen}`);
-        engineWorker.postMessage(`go movetime ${moveTime}`);
-    }
+const controller = new EngineController({
+    createTransport: createBrowserWorkerTransport,
+    defaultMultiPv: 5,
+    initTimeoutMs: 15000,
+    stopTimeoutMs: 3000,
+    searchSafetyBufferMs: 6000,
+    progressThrottleMs: 150
 });
 
-// Auto init
-initEngine();
+// Auto-initialize Stockfish WASM worker on offscreen load
+controller.init()
+    .then((status) => {
+        console.log('Offscreen: Stockfish ready:', status.engineName, status.appliedOptions);
+        sendToBackground({ type: 'ENGINE_STATUS', status });
+    })
+    .catch((err) => {
+        console.error('Offscreen: Stockfish init failed:', err);
+        sendToBackground({
+            type: 'ENGINE_STATUS',
+            status: controller.getStatus()
+        });
+    });
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (!request || request.target !== 'offscreen') {
+        return false;
+    }
+
+    if (request.type === 'GET_ENGINE_STATUS') {
+        sendResponse({ ok: true, status: controller.getStatus() });
+        return false;
+    }
+
+    if (request.type === 'INIT_ENGINE') {
+        controller.init()
+            .then((status) => {
+                sendToBackground({ type: 'ENGINE_STATUS', status });
+                sendResponse({ ok: true, status });
+            })
+            .catch((err) => {
+                sendResponse({ ok: false, error: err.message, status: controller.getStatus() });
+            });
+        return true;
+    }
+
+    if (request.type === 'RESTART_ENGINE') {
+        controller.restart(request.reason || 'manual')
+            .then((status) => {
+                sendToBackground({ type: 'ENGINE_STATUS', status });
+                sendResponse({ ok: true, status });
+            })
+            .catch((err) => {
+                sendResponse({ ok: false, error: err.message, status: controller.getStatus() });
+            });
+        return true;
+    }
+
+    if (request.type === 'CANCEL_ANALYSIS') {
+        const cancelled = controller.cancel(request.requestId || null, request.reason || 'CANCELLED');
+        sendResponse({ ok: true, cancelled, status: controller.getStatus() });
+        return false;
+    }
+
+    if (request.type === 'ANALYZE_OFFSCREEN') {
+        const requestId = request.requestId || `req-${Date.now()}`;
+        const options = request.options || {};
+
+        // Acknowledge acceptance immediately so background doesn't hold an open message port
+        sendResponse({ accepted: true, requestId });
+
+        controller.analyze({
+            requestId,
+            fen: request.fen,
+            fenSource: request.fenSource || 'manual',
+            purpose: request.purpose || 'extension-analysis',
+            multiPv: options.multiPv ?? 5,
+            movetime: options.movetime ?? 2500,
+            depth: options.depth ?? null,
+            skillLevel: options.skillLevel ?? 20,
+            selectionMode: options.selectionMode || 'very_high',
+            onProgress: (snapshot) => {
+                sendToBackground(snapshot);
+            }
+        }).then((result) => {
+            sendToBackground(result);
+        }).catch((err) => {
+            sendToBackground({
+                type: 'ENGINE_ERROR',
+                requestId,
+                fen: request.fen,
+                code: err.code || 'ENGINE_ERROR',
+                message: err.message || 'Unknown analysis error',
+                cancelled: err.code === 'CANCELLED'
+            });
+        });
+
+        return false;
+    }
+
+    return false;
+});

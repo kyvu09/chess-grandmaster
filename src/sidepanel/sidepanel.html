@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stockfish 5-PV Analysis</title>
+    <link rel="stylesheet" href="sidepanel.css">
+</head>
+
+<body>
+    <div class="app">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-top">
+                <div class="brand">
+                    <img src="../assets/icon-48.png" alt="Logo" class="brand-icon">
+                    <div>
+                        <h1>Stockfish 5-PV</h1>
+                        <div id="engine-name" class="brand-sub">Local WASM Engine</div>
+                    </div>
+                </div>
+                <span id="engine-pill" class="pill pill-loading">Đang khởi tạo...</span>
+            </div>
+
+            <div class="toolbar">
+                <button id="sync-btn" class="btn btn-primary" title="Lấy thế cờ từ tab hiện tại">
+                    🔄 Đồng bộ Tab
+                </button>
+                <label class="toggle-chip" title="Tự động đồng bộ khi bàn cờ trên tab thay đổi">
+                    <input type="checkbox" id="autosync-check" checked>
+                    <span>Tự đồng bộ</span>
+                </label>
+                <button id="flip-btn" class="btn btn-ghost" title="Xoay bàn cờ (F)">⇅</button>
+                <button id="restart-btn" class="btn btn-ghost" title="Khởi động lại Stockfish Worker">♻️</button>
+            </div>
+
+            <div class="budget-bar">
+                <label for="budget-select" class="budget-label">Mức phân tích</label>
+                <select id="budget-select" class="select-input">
+                    <option value="fast">Nhanh (1.0s)</option>
+                    <option value="balanced" selected>Cân bằng (2.5s)</option>
+                    <option value="deep">Sâu (5.0s)</option>
+                    <option value="depth12">Độ sâu cố định 12</option>
+                    <option value="depth15">Độ sâu cố định 15</option>
+                </select>
+                <button id="stop-btn" class="btn btn-danger btn-sm hidden">⏹ Dừng</button>
+            </div>
+
+            <div class="budget-bar">
+                <label for="selection-mode-select" class="budget-label">Mức chọn nước</label>
+                <select id="selection-mode-select" class="select-input">
+                    <option value="very_high" selected>👑 Very High (#1 Tốt nhất)</option>
+                    <option value="high">⭐ High (#2)</option>
+                    <option value="medium">⚖️ Medium (#3)</option>
+                    <option value="low">📉 Low (#4)</option>
+                    <option value="very_low">🐢 Very Low (#5 Kém nhất)</option>
+                </select>
+            </div>
+        </header>
+
+        <!-- Preview Banner (shown when stepping inside a PV) -->
+        <div id="preview-banner" class="preview-banner hidden">
+            <span id="preview-text">Đang xem Biến thể #1 • Nước 1/5</span>
+            <button id="reset-root-btn" class="btn btn-amber btn-xs">↩ Vị trí gốc</button>
+        </div>
+
+        <!-- Mini Analysis Board + Eval Bar -->
+        <section class="board-section">
+            <div class="eval-bar" title="Đánh giá theo phe Trắng">
+                <div id="eval-fill" class="eval-fill"></div>
+                <span id="eval-text-top" class="eval-label eval-top"></span>
+                <span id="eval-text-bottom" class="eval-label eval-bottom">0.0</span>
+            </div>
+
+            <div class="board-stage">
+                <div id="board-grid" class="board-grid" aria-label="Bàn cờ phân tích"></div>
+                <svg id="board-arrow-svg" class="board-arrow-svg" viewBox="0 0 8 8" preserveAspectRatio="none"></svg>
+            </div>
+        </section>
+
+        <!-- Ply Navigation Bar -->
+        <section class="nav-bar">
+            <div class="nav-controls">
+                <button id="nav-first" class="btn btn-ghost btn-nav" title="Về vị trí gốc (Home)">|◀</button>
+                <button id="nav-prev" class="btn btn-ghost btn-nav" title="Lùi 1 nước (←)">◀</button>
+                <span id="ply-indicator" class="ply-indicator">Gốc</span>
+                <button id="nav-next" class="btn btn-ghost btn-nav" title="Tiến 1 nước (→)">▶</button>
+                <button id="nav-last" class="btn btn-ghost btn-nav" title="Cuối biến thể (End)">▶|</button>
+            </div>
+            <span id="turn-badge" class="turn-badge">Lượt Trắng</span>
+        </section>
+
+        <!-- FEN Input & Source Metadata -->
+        <section class="fen-section">
+            <div class="fen-header">
+                <span class="section-title">FEN 6 trường</span>
+                <div class="fen-meta">
+                    <span id="fen-source-badge" class="source-badge">Thủ công</span>
+                    <button id="copy-fen-btn" class="link-btn" title="Sao chép FEN hiện tại">Copy</button>
+                    <button id="startpos-btn" class="link-btn" title="Đặt về thế cờ khai cuộc">Thế đầu</button>
+                </div>
+            </div>
+            <div class="fen-input-row">
+                <input id="fen-input" type="text" class="fen-input" spellcheck="false"
+                    placeholder="Dán chuỗi FEN đầy đủ 6 trường...">
+                <button id="analyze-fen-btn" class="btn btn-primary btn-sm">Phân tích</button>
+            </div>
+            <div id="fen-error" class="inline-error hidden"></div>
+        </section>
+
+        <!-- 5 Variations List -->
+        <section class="variations-section">
+            <div class="variations-header">
+                <span class="section-title">Top 5 biến thể (MultiPV)</span>
+                <span id="search-stats" class="search-stats">Chưa phân tích</span>
+            </div>
+
+            <div id="analysis-notice" class="notice-banner hidden"></div>
+
+            <div id="variations-list" class="variations-list">
+                <div class="empty-state">
+                    Bấm <strong>Đồng bộ Tab</strong> hoặc dán FEN và bấm <strong>Phân tích</strong> để xem 5 biến thể tốt nhất từ Stockfish.
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script type="module" src="sidepanel.js"></script>
+</body>
+
+</html>
